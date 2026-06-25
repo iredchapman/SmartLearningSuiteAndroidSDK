@@ -211,13 +211,7 @@ Button(onClick = { vm.disconnectThermometer(mac) }) { Text("斷開") }
 
 Text(text = "連接狀態: ${vm.thermometerData.isConnected}")
 Text(text = "溫度: ${vm.thermometerData.temperature}") // 攝氏度
-when (vm.thermometerData.mode) {
-    1 -> Text(text = "模式: 成人額溫")
-    2 -> Text(text = "模式: 兒童額溫")
-    3 -> Text(text = "模式: 耳道")
-    4 -> Text(text = "模式: 物體")
-    else -> Text(text = "未知模式")
-}
+Text(text = "模式: ${vm.thermometerData.modeString}")
 Text(text = "電池電量: ${vm.thermometerData.batteryPercent}%")
 Text(text = "最後更新時間: ${vm.thermometerData.lastUpdatedTime}")
 ```
