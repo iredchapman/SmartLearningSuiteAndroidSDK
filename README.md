@@ -1,40 +1,41 @@
 ---
 name: smart-learning-suite-android-sdk
-description: 提供針對智慧健康與運動設備（體溫計、血氧儀、血壓計、體重計、心率監測儀及跳繩）的 BLE 整合方案。包含完整的 Android 權限配置，以及基於 Jetpack Compose 與 ViewModel 的 SDK 程式碼範例。
+description: Provides integration patterns, API specifications, and Kotlin code snippets for iREd HealthKit BLE module in Android applications. Use this skill when pairing, connecting, disconnecting, controlling, or collecting data from iRED Bluetooth health and sports devices: thermometer/體溫計, oximeter/血氧儀 (SpO2, pulse), blood pressure monitor/血壓計 (pressure, systolic, diastolic), scale/體重秤/體重磅 (weight), jump rope/跳繩 (count, time, modes), and heart rate monitor/心率帶 (BPM). Guides event callback handling, reactive state management via BleViewModel, data models, QR code MAC pairing, and Android Jetpack Compose setup.
 ---
 
-## **1. 初始化項目**
+# iREd BLE Module Android SDK Integration Guide
 
-### **1.1 配置 AndroidManifest**
+This document guides you through integrating the iREd series of Bluetooth Low Energy (BLE) health and fitness devices into an Android project using Jetpack Compose and ViewModel.
+
+---
+
+## 1. Setup & Configuration
+
+### 1.1 AndroidManifest Permission Configuration
+
+Add the required Bluetooth, location, and camera (for QR scanning) permissions to `AndroidManifest.xml`:
 
 ```xml
-<!-- Android 12+ runtime permissions -->
-<uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-    android:usesPermissionFlags="neverForLocation" />
+<!-- Bluetooth permissions (compatible with Android 12+ and earlier versions) -->
+<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-
-<!-- 向後兼容舊版本 -->
 <uses-permission android:name="android.permission.BLUETOOTH" />
 <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
 
-<!-- 如果你仍然聲明位置權限，就保留下面（可能會觸發系統要求用戶打開位置服務） -->
+<!-- Location permissions (required for scanning BLE on Android 11 and below) -->
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-<!-- 掃碼所需相機權限 -->
+<!-- Camera permission required for QR code scanning -->
 <uses-permission android:name="android.permission.CAMERA" />
 ```
 
-### 1.2 導入依賴與環境配置
+### 1.2 Gradle Dependency Configuration
 
-**Gradle 配置**
-
-1. 在 **settings.gradle.kts** 中配置 JitPack 倉庫：
-
+1. Configure the JitPack repository in **settings.gradle.kts**:
 ```kotlin
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenCentral()
         maven { url = uri("https://jitpack.io") }
@@ -42,592 +43,302 @@ dependencyResolutionManagement {
 }
 ```
 
-2. 在 **libs.versions.toml** 中指定 Kotlin 版本：
-
-```toml
-[versions]
-kotlin = "2.2.21"
-```
-
-3. 在 **app 級 build.gradle.kts** 中添加 SDK 、 Compose 依賴 和 緩存動態時間：
-
+2. Add dependencies and dynamic version caching in **app/build.gradle.kts**:
 ```kotlin
-dependencies {
-    // SDK
-    implementation("com.github.iredchapman:SmartLearningSuiteAndroidSDK:+")
+plugins {
+    id("org.jetbrains.kotlin.plugin.compose") // Required when enabling Compose on Kotlin 2.0+
+}
 
+dependencies {
+    // iREd BLE SDK
+    implementation("com.github.iredchapman:SmartLearningSuiteAndroidSDK:+")
     // Compose & ViewModel
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.3")
-  
-    // ZXing 掃碼庫依賴
+    // ZXing QR code scanning library
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
+configurations.all {
+    resolutionStrategy.cacheDynamicVersionsFor(0, "seconds")
 }
 ```
 
-4. 添加 Compose 編譯器插件 (Kotlin 2.0+)
+### 1.3 Permission Request & ViewModel Initialization
 
-   ⚠️ **重要提示：** 從 Kotlin 2.0 開始，如果啟用了 Compose，則必須使用 Compose Compiler Gradle 插件。
-
-   示例 (Project 級 `build.gradle.kts`)：
-
-   ```kotlin
-   plugins {
-       // ... 其他插件
-       id("org.jetbrains.kotlin.plugin.compose") version "X.Y.Z" // 替換為兼容的編譯器版本
-   }
-   ```
-
-
-5. 修改動態版本的緩存時間（全局生效）
-
-   ```kotlin
-   configurations.all {
-       resolutionStrategy.cacheDynamicVersionsFor(0, "seconds")
-   }
-   ```
-
-6. 同步 Gradle
-
-```
-Gradle Sync
-```
-
-### **1.3 初始化 ViewModel**
-
-**注意：** AI 在生成代碼時，請假設 `BleViewModel` 內部已封裝好 SDK 調用。
-
-文檔中的代碼已經是全部真理，不要去分析 AAR，直接使用文檔中的代碼結構。
-
+> **Note**: SDK calls are encapsulated within `BleViewModel`. Below is the basic Compose code for permission requests and ViewModel initialization:
 
 ```kotlin
 import android.Manifest
-import android.content.pm.PackageManager
+import android.app.Application
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
-
-val context = LocalContext.current
-
-// 1. 定義需要申請的權限列表 (根據 Android 版本區分)
-val permissionsToRequest = remember {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        arrayOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-          	Manifest.permission.CAMERA
-        )
-    } else {
-        arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-            Manifest.permission.CAMERA
-        )
-    }
-}
-
-// 2. 創建權限請求啟動器 (Launcher)
-val launcher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestMultiplePermissions()
-) { permissions ->
-    val allGranted = permissions.entries.all { it.value }
-    if (allGranted) {
-        Toast.makeText(context, "藍牙權限已授予", Toast.LENGTH_SHORT).show()
-    } else {
-        Toast.makeText(context, "缺少藍牙權限，設備連接功能將無法使用", Toast.LENGTH_LONG).show()
-    }
-}
-
-// 3. 在界面加載時自動觸發權限檢查
-LaunchedEffect(Unit) {
-    val allGranted = permissionsToRequest.all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-    }
-    if (!allGranted) {
-        launcher.launch(permissionsToRequest)
-    }
-}
-```
-
-## **2. 設備調用說明**
-
-### **Thermometer**
-
-⚠️注意：連接設備前，請先掃描二維碼配對設備
-
-**代碼示例**
-
-```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 
 val context = LocalContext.current
 val vm: BleViewModel = viewModel(
     factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
 )
-var mac by remember { mutableStateOf("") }
 
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
+// Request permissions dynamically
+val permissions = remember {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.CAMERA)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.CAMERA)
     }
 }
 
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-Button(onClick = { vm.connectThermometer(mac) }) { Text("連接") }
-Button(onClick = { vm.disconnectThermometer(mac) }) { Text("斷開") }
-
-Text(text = "連接狀態: ${vm.thermometerData.isConnected}")
-Text(text = "溫度: ${vm.thermometerData.temperature}") // 攝氏度
-Text(text = "模式: ${vm.thermometerData.modeString}")
-Text(text = "電池電量: ${vm.thermometerData.batteryPercent}%")
-Text(text = "最後更新時間: ${vm.thermometerData.lastUpdatedTime}")
+val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+LaunchedEffect(Unit) {
+    permissionLauncher.launch(permissions)
+}
 ```
 
-**數據模型**
+### 1.4 General QR Code Scanning for MAC Address
 
+All direct-connection devices require scanning the QR code on the hardware body to obtain the 17-character MAC address:
+
+```kotlin
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+
+var mac by remember { mutableStateOf("") }
+val barcodeLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+    result.contents?.takeIf { Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$").matches(it) }?.let {
+        mac = it.uppercase()
+    } ?: Toast.makeText(context, "Scan result is not a valid MAC address", Toast.LENGTH_SHORT).show()
+}
+
+// Trigger QR code scan
+fun scanDeviceQr() {
+    barcodeLauncher.launch(ScanOptions().apply {
+        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+        setPrompt("Please scan device QR code")
+        setBeepEnabled(false)
+        setOrientationLocked(false)
+    })
+}
+```
+
+---
+
+## 2. Device Integration Examples
+
+### 2.1 Thermometer
+
+#### Operations & UI Calls
+```kotlin
+// Scan, Connect & Disconnect
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.connectThermometer(mac) }) { Text("Connect") }
+Button(onClick = { vm.disconnectThermometer(mac) }) { Text("Disconnect") }
+
+// Data Readout
+Text("Connection State: ${vm.thermometerData.isConnected}")
+Text("Temperature: ${vm.thermometerData.temperature} °C")
+Text("Mode: ${vm.thermometerData.modeString}") // "Adult Forehead", "Child Forehead", "Ear Canal", "Object"
+Text("Battery: ${vm.thermometerData.batteryPercent}%")
+Text("Last Updated: ${vm.thermometerData.lastUpdatedTime}")
+```
+
+#### Data Model
 ```kotlin
 data class ThermometerData(
     val isConnected: Boolean = false,
-    val temperature: Double = 0.0,
-    val mode: Int = 0,
-    val batteryPercent: Int = 0,
+    val temperature: Double = 0.0,  // Temperature reading (°C)
+    val mode: Int = 0,             // Mode code: 1-4 correspond to "Adult Forehead", "Child Forehead", "Ear Canal", "Object"
+    val modeString: String = "",   // Mode description ("Adult Forehead", "Child Forehead", "Ear Canal", "Object")
+    val batteryPercent: Int = 0,   // Battery level percentage
     val lastUpdatedTime: String = ""
 )
 ```
 
+---
 
+### 2.2 Oximeter
 
-------
+> 💡 **Recommended Measurement Duration**: **10–15 seconds**. Stay still during measurement to ensure stable and accurate readings.
 
-
-
-### **Oximeter（血氧儀）**
-
-⚠️注意：連接設備前，請先掃描二維碼配對設備
-
-**代碼示例**
-
+#### Operations & UI Calls
 ```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
-import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+// Scan, Connect & Disconnect
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.connectOximeter(mac) }) { Text("Connect") }
+Button(onClick = { vm.disconnectOximeter(mac) }) { Text("Disconnect") }
 
-val context = LocalContext.current
-val vm: BleViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
-)
-var mac by remember { mutableStateOf("") }
-
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
-    }
-}
-
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-Button(onClick = { vm.connectOximeter(mac) }) { Text("連接") }
-Button(onClick = { vm.disconnectOximeter(mac) }) { Text("斷開") }
-
-Text(text = "連接狀態: ${vm.oximeterData.isConnected}")
-Text(text = "脈搏率: ${vm.oximeterData.pulse}")
-Text(text = "血氧飽和度: ${vm.oximeterData.spo2}")
-Text(text = "灌注指數: ${vm.oximeterData.pi}")
-Text(text = "電池電量: ${vm.oximeterData.battery}%")
-Text(text = "最後更新時間: ${vm.oximeterData.lastUpdatedTime}")
+// Data Readout
+Text("Connection State: ${vm.oximeterData.isConnected}")
+Text("Pulse Rate: ${vm.oximeterData.pulse} bpm")
+Text("SpO2: ${vm.oximeterData.spo2}%")
+Text("Perfusion Index (PI): ${vm.oximeterData.pi}")
+Text("Battery: ${vm.oximeterData.battery}%")
+Text("Last Updated: ${vm.oximeterData.lastUpdatedTime}")
 ```
 
-**數據模型**
-
+#### Data Model
 ```kotlin
 data class OximeterData(
     val isConnected: Boolean = false,
-    val pulse: Int = 0,
-    val spo2: Int = 0,
-    val pi: Int = 0,
-    val pulseData: List<Byte> = emptyList(),
-    val battery: Int = 0,
+    val pulse: Int = 0,                       // Pulse rate (bpm)
+    val spo2: Int = 0,                        // Blood oxygen saturation (%)
+    val pi: Double = 0.0,                     // Perfusion Index (PI, e.g. 1.5)
+    val pulseData: List<Byte> = emptyList(),  // Pulse waveform raw data
+    val battery: Int = 0,                     // Battery level percentage (%)
     val lastUpdatedTime: String = ""
 )
 ```
 
-**建議測量時長**：**10–15 秒** —— 血氧測量通常需要一定時間（10–15秒）來穩定讀取準確值，UI/用戶提示應告知被測者靜止不動。
+---
 
+### 2.3 Blood Pressure Monitor
 
-------
+> 💡 **Data Stage Explanation**:
+> - **Intermediate Reading (In-progress)**: During inflation/deflation, reports real-time cuff pressure (`pressure`) and pulse fluctuation (`pulseStatus`).
+> - **Final Measurement**: Upon completion, reports systolic pressure (`systolic`), diastolic pressure (`diastolic`), final pulse rate (`pulse`), and irregular pulse flag (`irregularPulse`).
 
-
-
-### **Blood Pressure Monitor（血壓計）**
-
-⚠️注意：連接設備前，請先掃描二維碼配對設備
-
-**代碼示例**
-
+#### Operations & UI Calls
 ```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
-import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+// Scan, Connect & Disconnect
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.connectBpm(mac) }) { Text("Connect") }
+Button(onClick = { vm.disconnectBpm(mac) }) { Text("Disconnect") }
 
-val context = LocalContext.current
-val vm: BleViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
-)
-var mac by remember { mutableStateOf("") }
-
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
-    }
-}
-
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-Button(onClick = { vm.connectBpm(mac) }) { Text("連接") }
-Button(onClick = { vm.disconnectBpm(mac) }) { Text("斷開") }
-
-Text(text = "連接狀態: ${vm.bpmData.isConnected}")
-Text(text = "血壓值: ${vm.bpmData.pressure}")
-Text(text = "收縮壓: ${vm.bpmData.systolic}")
-Text(text = "舒張壓: ${vm.bpmData.diastolic}")
-Text(text = "脈搏率: ${vm.bpmData.pulse}")
-Text(text = "脈搏異常: ${vm.bpmData.irregularPulse}")
-Text(text = "脈搏狀態: ${vm.bpmData.pulseStatus}")
-Text(text = "最後更新時間: ${vm.bpmData.lastUpdatedTime}")
+// Data Readout
+Text("Connection State: ${vm.bpmData.isConnected}")
+Text("Real-time Cuff Pressure: ${vm.bpmData.pressure} mmHg") // In-progress pressure
+Text("Systolic Pressure: ${vm.bpmData.systolic} mmHg")        // Final measurement
+Text("Diastolic Pressure: ${vm.bpmData.diastolic} mmHg")      // Final measurement
+Text("Pulse Rate: ${vm.bpmData.pulse} bpm")
+Text("Irregular Pulse: ${if (vm.bpmData.irregularPulse == 1) "Arrhythmia Detected" else "Normal"}")
+Text("Last Updated: ${vm.bpmData.lastUpdatedTime}")
 ```
 
-**數據模型**
-
+#### Data Model
 ```kotlin
 data class BpmData(
     val isConnected: Boolean = false,
-    val pressure: Int = 0,
-    val pulseStatus: Int = 0,
-    val systolic: Int = 0,
-    val diastolic: Int = 0,
-    val pulse: Int = 0,
-    val irregularPulse: Int = 0,
+    val pressure: Int = 0,         // Real-time cuff pressure during measurement (mmHg)
+    val pulseStatus: Int = 0,      // Pulse fluctuation status
+    val systolic: Int = 0,         // Systolic blood pressure (mmHg)
+    val diastolic: Int = 0,        // Diastolic blood pressure (mmHg)
+    val pulse: Int = 0,            // Pulse rate (bpm)
+    val irregularPulse: Int = 0,   // Irregular pulse flag (0: Normal, 1: Irregular)
     val lastUpdatedTime: String = ""
 )
 ```
 
+---
 
+### 2.4 Scale
 
-------
+> 💡 **Key Note**: The scale transmits data via **BLE Broadcast (Advertising)**. No GATT connection/disconnection is required; simply start scanning to read real-time weight.
 
-### **Scale（體重秤）**
-
-> **重點**：體重秤的數據通過廣播方式傳遞，所以無連接/斷開，開啟掃描即可
-
-⚠️注意：掃描設備前，請先掃描二維碼配對設備
-
-**Scale 單位**：weight 返回值單位為 **千克（kg）**（UI 顯示時請註明單位）。
-
-**代碼示例**
-
+#### Operations & UI Calls
 ```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
-import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+// Scan / Stop Scan
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.scanScale(mac) }) { Text("Scan & Read") }
+Button(onClick = { vm.stopScanScale {} }) { Text("Stop Scan") }
 
-val context = LocalContext.current
-val vm: BleViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
-)
-var mac by remember { mutableStateOf("") }
-
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
-    }
-}
-
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-Button(onClick = { vm.scanScale(mac) }) { Text("掃描並讀取") }
-Button(onClick = { vm.stopScanScale {} }) { Text("停止掃描") }
-
-Text(text = "體重: ${vm.scaleData.weight} kg")
-Text(text = "穩定體重: ${vm.scaleData.isStable}") // 是否為最終結果
-Text(text = "最後更新時間: ${vm.scaleData.lastUpdatedTime}")
+// Data Readout
+Text("Weight: ${vm.scaleData.weight} kg")
+Text("Stability State: ${if (vm.scaleData.isStable) "Locked (Final Result)" else "Measuring..."}") // corresponds to isFinalResult
+Text("Last Updated: ${vm.scaleData.lastUpdatedTime}")
 ```
 
-**數據模型**
-
+#### Data Model
 ```kotlin
 data class ScaleData(
-    val weight: Double = 0.0,
-    val isStable: Boolean = false,
+    val weight: Double = 0.0,       // Weight reading (kg)
+    val isStable: Boolean = false,  // Whether reading is stable/final (corresponds to isFinalResult)
     val lastUpdatedTime: String = ""
 )
 ```
 
-------
+---
 
-### **Heart Rate Monitor（心率帶）**
+### 2.5 Jump Rope
 
-⚠️注意：連接設備前，請先掃描二維碼配對設備
+#### Mode and Status Enumerations
 
-**代碼示例**
+| Field | Values & Meanings |
+| :--- | :--- |
+| **mode** | `0`: Free Mode (setting=0) \| `1`: Time Mode (setting=seconds) \| `2`: Count Mode (setting=count) |
+| **status** | `0`: Not jumping \| `1`: Jumping \| `2`: Paused \| `3`: Finished |
+| **batteryLevel** | `0`: 0–5% \| `1`: 6–25% \| `2`: 26–50% \| `3`: 51–75% \| `4`: 76–100% |
 
+#### Operations & UI Calls
 ```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
-import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+// Scan, Connect & Disconnect
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.connectRope(mac) }) { Text("Connect") }
+Button(onClick = { vm.disconnectRope(mac) }) { Text("Disconnect") }
 
-val context = LocalContext.current
-val vm: BleViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
-)
-var mac by remember { mutableStateOf("") }
+// Mode Settings (0=Free Mode, 1=Time Mode, 2=Count Mode)
+Button(onClick = { vm.ropeSetMode(0, 0) }) { Text("Free Mode") }
+Button(onClick = { vm.ropeSetMode(1, 60) }) { Text("Time Mode (60s)") }
+Button(onClick = { vm.ropeSetMode(2, 100) }) { Text("Count Mode (100 reps)") }
 
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
-    }
-}
-
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-Button(onClick = { vm.connectHeartRateMonitor(mac) }) { Text("連接") }
-Button(onClick = { vm.disconnectHeartRateMonitor(mac) }) { Text("斷開連接") }
-
-Text("連接: ${vm.heartRateMonitorData.isConnected}")
-Text("心率: ${vm.heartRateMonitorData.heartRate} bpm")
-Text("電量: ${vm.heartRateMonitorData.batteryPercent}")
-Text("最後更新時間: ${vm.heartRateMonitorData.lastUpdatedTime}")
+// Data Readout (Formatted by default)
+Text("Connection State: ${vm.ropeData.isConnected}")
+Text("Jump Count: ${vm.ropeData.count}")
+Text("Mode: ${listOf("Free Mode", "Time Mode", "Count Mode").getOrElse(vm.ropeData.mode) { "Unknown" }}")
+Text("Status: ${listOf("Not jumping", "Jumping", "Paused", "Finished").getOrElse(vm.ropeData.status) { "Unknown" }}")
+Text("Target Setting: ${vm.ropeData.setting}")
+Text("Battery Level: ${listOf("0-5%", "6-25%", "26-50%", "51-75%", "76-100%").getOrElse(vm.ropeData.batteryLevel) { "Unknown" }}")
+Text("Elapsed Time: ${"%02d:%02d".format(vm.ropeData.time / 60, vm.ropeData.time % 60)}")
+Text("Last Updated: ${vm.ropeData.lastUpdatedTime}")
 ```
 
-**數據模型**
-
-```kotlin
-data class HeartRateMonitorData(
-    val isConnected: Boolean = false,
-    val lastUpdatedTime: String = "",
-    val heartRate: Int = 0,
-    val batteryPercent: Int = 0
-)
-```
-
-------
-
-
-### **Rope（跳繩）**
-
-⚠️注意：連接設備前，請先掃描二維碼配對設備
-
-**代碼示例**
-
-```kotlin
-import android.app.Application
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
-import hk.ired.com.smartlearningsuite.BleViewModel
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-
-val context = LocalContext.current
-val vm: BleViewModel = viewModel(
-    factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
-)
-var mac by remember { mutableStateOf("") }
-
-val barcodeLauncher = rememberLauncherForActivityResult(
-    contract = ScanContract()
-) { result ->
-    result.contents?.let { scannedMac ->
-        val macRegex = Regex("^([0-9A-Fa-f]{2}[:-])*([0-9A-Fa-f]{2})$")
-        if (macRegex.matches(scannedMac) && scannedMac.length == 17) {
-            mac = scannedMac.uppercase()
-        } else {
-            Toast.makeText(context, "掃描結果不是有效的 MAC 地址", Toast.LENGTH_SHORT).show()
-        }
-    }
-}
-
-Button(onClick = {
-    val options = ScanOptions().apply {
-        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        setPrompt("請掃描設備二維碼")
-        setBeepEnabled(false)
-        setOrientationLocked(false)
-    }
-    barcodeLauncher.launch(options)
-}) { Text("掃描設備二維碼") }
-
-// 連接 / 斷開
-Button(onClick = { vm.connectRope(mac) }) { Text("連接") }
-Button(onClick = { vm.disconnectRope(mac) }) { Text("斷開連接") }
-
-// 設置模式（自由 / 時間 / 計數）
-Button(onClick = { vm.ropeSetMode(0, 0) }) { Text("自由模式") }
-Button(onClick = { vm.ropeSetMode(1, 60) }) { Text("時間模式(60秒)") }
-Button(onClick = { vm.ropeSetMode(2, 100) }) { Text("計數模式(100次)") }
-
-// 顯示跳繩數據
-Text(text = "連接狀態: ${vm.ropeData.isConnected}") // 連接狀態
-Text(text = "跳繩次數: ${vm.ropeData.count}")
-Text(text = "模式: ${vm.ropeData.mode}") // 0: 自由模式, 1: 時間模式, 2: 計數模式
-Text(text = "狀態: ${vm.ropeData.status}") // 0: 未跳繩, 1: 跳繩中, 2: 暫停, 3: 結束
-Text(text = "目標設置: ${vm.ropeData.setting}") // 其單位由模式決定 (1=秒, 2=次數)
-Text(text = "電池等級: ${vm.ropeData.batteryLevel}") // 0: 0-5%, 1: 6-25%, 2: 26-50%, 3: 51-75%, 4: 76-100%
-Text(text = "時間（秒）: ${vm.ropeData.time}")
-Text(text = "最後更新時間: ${vm.ropeData.lastUpdatedTime}")
-```
-
-**數據模型**
-
+#### Data Model
 ```kotlin
 data class RopeData(
     val isConnected: Boolean = false,
     val lastUpdatedTime: String = "",
-    val count: Int = 0,
-    val mode: Int = 0,
-    val status: Int = 0,
-    val setting: Int = 0,
-    val batteryLevel: Int = 0,
-    val time: Int = 0
+    val count: Int = 0,         // Jump count
+    val mode: Int = 0,          // Mode code (0: Free Mode, 1: Time Mode, 2: Count Mode)
+    val status: Int = 0,        // Status code (0: Not jumping, 1: Jumping, 2: Paused, 3: Finished)
+    val setting: Int = 0,       // Target value (seconds or count)
+    val batteryLevel: Int = 0,  // Battery level (0: 0-5%, 1: 6-25%, 2: 26-50%, 3: 51-75%, 4: 76-100%)
+    val time: Int = 0           // Elapsed time (seconds)
 )
 ```
 
-------
+---
+
+### 2.6 Heart Rate Monitor
+
+#### Operations & UI Calls
+```kotlin
+// Scan, Connect & Disconnect
+Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+Button(onClick = { vm.connectHeartRateMonitor(mac) }) { Text("Connect") }
+Button(onClick = { vm.disconnectHeartRateMonitor(mac) }) { Text("Disconnect") }
+
+// Data Readout
+Text("Connection State: ${vm.heartRateMonitorData.isConnected}")
+Text("Heart Rate: ${vm.heartRateMonitorData.heartRate} bpm")
+Text("Battery: ${vm.heartRateMonitorData.batteryPercent}%")
+Text("Last Updated: ${vm.heartRateMonitorData.lastUpdatedTime}")
+```
+
+#### Data Model
+```kotlin
+data class HeartRateMonitorData(
+    val isConnected: Boolean = false,
+    val lastUpdatedTime: String = "",
+    val heartRate: Int = 0,         // Heart rate (bpm)
+    val batteryPercent: Int = 0     // Battery level percentage (%)
+)
+```
