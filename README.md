@@ -1,6 +1,6 @@
 ---
 name: smart-learning-suite-android-sdk
-description: Provides integration patterns, API specifications, and Kotlin code snippets for iREd HealthKit BLE module in Android applications. Use this skill when pairing, connecting, disconnecting, controlling, or collecting data from iRED Bluetooth health and sports devices: thermometer/體溫計, oximeter/血氧儀 (SpO2, pulse), blood pressure monitor/血壓計 (pressure, systolic, diastolic), scale/體重秤/體重磅 (weight), jump rope/跳繩 (count, time, modes), and heart rate monitor/心率帶 (BPM). Guides event callback handling, reactive state management via BleViewModel, data models, QR code MAC pairing, and Android Jetpack Compose setup.
+description: "Provides integration patterns, API specifications, and Kotlin code snippets for iREd HealthKit BLE module in Android applications. Use this skill when pairing, connecting, disconnecting, controlling, or collecting data from iRED Bluetooth health and sports devices: thermometer/體溫計, oximeter/血氧儀 (SpO2, pulse), blood pressure monitor/血壓計 (pressure, systolic, diastolic), scale/體重秤/體重磅 (weight), jump rope/跳繩 (count, time, modes), and heart rate monitor/心率帶 (BPM). Guides event callback handling, reactive state management via BleViewModel, data models, QR code MAC pairing, and Android Jetpack Compose setup."
 ---
 
 # iREd BLE Module Android SDK Integration Guide
