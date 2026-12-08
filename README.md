@@ -1,6 +1,6 @@
 ---
 name: smart-learning-suite-android-sdk
-description: "Provides integration patterns, API specifications, and Kotlin code snippets for iREd HealthKit BLE module in Android applications. Use this skill when pairing, connecting, disconnecting, controlling, or collecting data from iRED Bluetooth health and sports devices: thermometer/體溫計, oximeter/血氧儀 (SpO2, pulse), blood pressure monitor/血壓計 (pressure, systolic, diastolic), scale/體重秤/體重磅 (weight), jump rope/跳繩 (count, time, modes), and heart rate monitor/心率帶 (BPM). Guides event callback handling, reactive state management via BleViewModel, data models, QR code MAC pairing, and Android Jetpack Compose setup."
+description: "Provides integration patterns, API specifications, and Kotlin code snippets for iREd HealthKit BLE module in Android applications. Use this skill when pairing, connecting, disconnecting, controlling, or collecting data from iRED Bluetooth health and sports devices: thermometer/體溫計, oximeter/血氧儀 (SpO2, pulse), blood pressure monitor/血壓計 (pressure, systolic, diastolic), scale/體重秤/體重磅 (weight), jump rope/跳繩 (count, time, modes), and heart rate monitor/心率帶 (BPM). Guides event callback handling, reactive state management via BleViewModel, data models, QR code or nearby BLE device MAC pairing, and Android Jetpack Compose setup."
 ---
 
 # iREd BLE Module Android SDK Integration Guide
@@ -103,7 +103,7 @@ LaunchedEffect(Unit) {
 
 ### 1.4 General QR Code Scanning for MAC Address
 
-All direct-connection devices require scanning the QR code on the hardware body to obtain the 17-character MAC address:
+For all six device types, obtain the 17-character MAC address either by scanning the hardware QR code below or by selecting a nearby BLE device (Section 1.5):
 
 ```kotlin
 import android.widget.Toast
@@ -130,6 +130,27 @@ fun scanDeviceQr() {
     })
 }
 ```
+
+### 1.5 Nearby BLE Device Selection (Alternative to QR Code)
+
+For every device screen in Section 2, also offer a **Nearby Devices** option alongside **Scan QR Code**. Opening it starts scanning BLE advertisements and lists matching devices; the user taps a device to automatically save its MAC without scanning a QR code.
+
+Implement this picker in the integrating app using Android's `BluetoothLeScanner.startScan` with a dedicated `ScanCallback`; the SDK's `BleViewModel` scan callback does not expose a discovery list. Start only after Bluetooth is enabled and the BLE permissions in Section 1.3 are granted. A BLE-only flow does not require `CAMERA` permission or ZXing; omit them if QR scanning is not offered.
+
+Filter results for the current device type using `result.scanRecord?.deviceName ?: result.device.name`. All name comparisons are **case-insensitive**; ignore unnamed and nonmatching devices:
+
+| Device type | Name filter | Match rule |
+| :--- | :--- | :--- |
+| rope | `qn-rope` | Contains |
+| hrm | `cl831-` | Contains |
+| scale | `aaa002` | Contains |
+| BPM | `AOJ-30B` or `iREd_BPM` | Equals either name |
+| thermometer | `ired_therm` or `aoj-20a` | Equals either name |
+| oximeter | `ired_oxi` or `aoj-70b` | Equals either name |
+
+- Show each matching device's name and `result.device.address`, deduplicated by MAC. Handle both `onScanResult` and `onBatchScanResults`, and update the UI on the main thread.
+- On selection, set the current screen's `mac = result.device.address.uppercase()`, persist it **per device type** (e.g. in `SharedPreferences`), and restore it when reopening that screen. Stop the picker scan and close the list. Keep the existing **Connect** or **Scan & Read** buttons, passing this saved `mac` to the same `vm.connect...` or `vm.scanScale(mac)` calls in Section 2.
+- Stop scanning with the same callback on selection, dismissal, screen disposal, or a short timeout (e.g. 10 seconds). Handle scan failure and no results with a retry option. Stop discovery before starting the SDK's connection/scale scan.
 
 ---
 
