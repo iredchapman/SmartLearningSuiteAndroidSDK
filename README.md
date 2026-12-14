@@ -263,29 +263,79 @@ data class BpmData(
 
 ### 2.4 Scale
 
-> 💡 **Key Note**: The scale transmits data via **BLE Broadcast (Advertising)**. No GATT connection/disconnection is required; simply start scanning to read real-time weight.
+A scale sends BLE advertisements. Use the scan APIs below. The SDK does not open a GATT connection to a scale. Call the control methods on the main thread after granting the BLE permissions in Section 1.3.
 
-#### Operations & UI Calls
+#### Pair and measure
+
+- **Known MAC** — Use `vm.pairScale(mac)` to save a scale, then `vm.startScaleMeasurement()`. The shortcut `vm.scanScale(mac)` performs both steps. The MAC must be on the same allowlist used to parse advertisements. An invalid address leaves the existing pairing intact.
+- **Nearby pairing** — `vm.startPairing(SportKitDevice.scale)` selects the first named scale with a valid, allowlisted frame and RSSI of at least −60 dBm by default. Pass `minRssi` to change that threshold. Observe `vm.pairingDevice` and `vm.pairedScaleAddress`, or call `vm.stopPairing()` to cancel. Pairing and measurement are separate scans. With several scales nearby, prefer a known MAC.
+- **Measure** — Start the scan, then step on the scale. `startScaleMeasurement()` returns `true` when scanning starts or is already active, and `false` if pairing, permissions or Bluetooth are unavailable. A new scan clears the preceding reading. Repeating the call during a scan preserves its progress.
+- **Finish** — The first stable reading of at least 0.5 kg locks the weight. The SDK waits up to 10 seconds for positive impedance. Repeated weight frames do not extend this deadline. Valid impedance, stepping off (less than 0.5 kg), or timeout stops the scan and retains the locked result. `vm.stopScaleMeasurement()` and the legacy `vm.stopScanScale()` stop manually. `vm.clearPairedScale()` also clears the saved device and reading.
+
 ```kotlin
-// Scan / Stop Scan
-Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
-Button(onClick = { vm.scanScale(mac) }) { Text("Scan & Read") }
-Button(onClick = { vm.stopScanScale {} }) { Text("Stop Scan") }
+// Each button represents a separate user action. Handle false by checking permissions,
+// Bluetooth availability and the selected address.
+Button(onClick = { vm.scaleProfile = ScaleProfile(175, 25, ScaleSex.male, athlete = false) }) {
+    Text("Set profile")
+}
+Button(onClick = { vm.pairScale(mac) }) { Text("Save scale MAC") }
+Button(onClick = { vm.startScaleMeasurement() }) { Text("Start measurement") }
+Button(onClick = { vm.stopScaleMeasurement() }) { Text("Stop scan") }
 
-// Data Readout
-Text("Weight: ${vm.scaleData.weight} kg")
-Text("Stability State: ${if (vm.scaleData.isStable) "Locked (Final Result)" else "Measuring..."}") // corresponds to isFinalResult
-Text("Last Updated: ${vm.scaleData.lastUpdatedTime}")
+val scale = vm.scaleData
+Text(if (vm.isScaleMeasurementScanning) "Scanning" else "Stopped")
+scale.weightDetails?.let { Text("Weight: ${ScaleDataProcessor.formatValue(it.kilograms)} kg") }
+scale.lockedWeight?.let { Text("Locked: ${ScaleDataProcessor.formatValue(it.kilograms)} kg") }
+scale.error?.let { Text(it) }
 ```
 
-#### Data Model
+Scale results and kilogram callbacks are rounded to two decimal places. The SDK uses the original grams for composition calculations. Use `ScaleDataProcessor.formatValue(value)` for fixed-width decimals such as `9.30` and `1573.00`. Numeric fields keep their original types.
+
+#### Reading and status
+
+| Source | Meaning |
+| --- | --- |
+| `vm.pairedScaleAddress`, `scale.peripheralName`, `scale.macAddress` | Persisted MAC and available device name |
+| `vm.isScaleMeasurementScanning`, `vm.isScaleConnected` | Active scan and receipt of a valid advertisement from the paired scale during that scan. Both become false on stop. |
+| `scale.weight`, `isStable` / `isFinalResult` | Reading in kg and stability. Legacy defaults are `0.0` and `false`. Use `weightDetails != null` to distinguish a reading from the initial state. |
+| `isMeasuring`, `isMeasurementCompleted` | Weight is changing or has locked. A completed weight can still be waiting for impedance. |
+| `weightDetails`, `lockedWeight` | Latest accepted and locked `ScaleWeight`. Includes `grams`, `kilograms`, `stable`, `kgDivision`, `lbDivision`, `eightElectrodes`, `supportsHeartRate`, `supportsBalance` and `supportsCenterOfGravity`. |
+| `unit`, `impedance`, `lastUpdatedTime` | Display unit (`kg`, `lb`, `st`, `jin`), impedance in Ω and the local display time of the last accepted frame. The SDK always calculates in kg. |
+
+For raw frame access, set `vm.scaleServiceDelegate`. `scaleFrameCallback` runs before the legacy `scaleWeightCallback` on a weight frame. `ScaleDataProcessor.parse` accepts the 12-byte payload or the complete manufacturer frame starting with `AC A0`. Android's `ScanRecord.getManufacturerSpecificData(0xA0AC)` strips the company ID.
+
+#### Profile, composition and ratings
+
+Set `vm.scaleProfile = ScaleProfile(height = 175, age = 25, sex = ScaleSex.male)`. Height is in cm (1–250), age in years (1–120), and sex is `male` or `female`. `athlete` defaults to `false`. Optional `bfaType = 1000` selects alternate subcutaneous-fat rating thresholds. Changing the profile immediately recalculates the existing reading. Assigning `null` clears its composition and ratings.
+
+`scale.composition` requires a valid profile, weight (greater than zero and at most 262.143 kg) and impedance (1–65535 Ω). For a final reading use the locked weight. Missing or invalid inputs leave composition unavailable. The standalone `ScaleDataProcessor.calculate(weight, impedance, profile)` returns the same nullable `BodyComposition`.
+
+| Unit | Fields on `BodyComposition` |
+| --- | --- |
+| kg | `weight`, `fatMass`, `muscleMass`, `skeletalMuscleMass`, `boneMass`, `proteinMass`, `waterMass`, `leanMass`, `standardWeight`, `standardFatMass`, `standardLeanMass` |
+| % | `bodyFat`, `subcutaneousFat`, `muscleRate`, `skeletalMuscleRate`, `proteinRate`, `waterRate` |
+| kg/m² | `bmi`, `standardBMI` |
+| kcal/day | `bmr`, `standardBMR` |
+| Level / years | `visceralFat` / `bodyAge` |
+
+Use `scale.ratingDetail(metric)` or `composition.ratingDetail(metric)` for the measured value, current Case 11 rating and all intervals. Intervals are lower-inclusive and upper-exclusive. A `null` bound is open-ended. Use `ScaleMetric.title`, `unit` and `ScaleRating.rawValue` for display. The five labels are `Low`, `Normal`, `Excellent`, `High` and `Very High`.
+
 ```kotlin
-data class ScaleData(
-    val weight: Double = 0.0,       // Weight reading (kg)
-    val isStable: Boolean = false,  // Whether reading is stable/final (corresponds to isFinalResult)
-    val lastUpdatedTime: String = ""
-)
+scale.composition?.let { composition ->
+    Text("BMI: ${ScaleDataProcessor.formatValue(composition.bmi)} · ${composition.bmiRating.rawValue}")
+    Text("BMR: ${ScaleDataProcessor.formatValue(composition.bmr)} kcal/day")
+}
+scale.ratingDetail(ScaleMetric.boneMass)?.let { detail ->
+    Text("${detail.metric.title}: ${ScaleDataProcessor.formatValue(detail.value)} ${detail.metric.unit} · ${detail.rating.rawValue}")
+    for (range in detail.ranges) {
+        Text("${range.name}: [${range.lowerBound ?: "−∞"}, ${range.upperBound ?: "+∞"})")
+    }
+}
 ```
+
+Both models expose `weightRating`, `bmiRating`, `bodyFatRating`, `fatMassRating`, `subcutaneousFatRating`, `muscleRating`, `muscleMassRating`, `skeletalMuscleRating`, `boneRating`, `proteinRating`, `proteinMassRating`, `waterRating`, `waterMassRating`, `visceralFatRating` and `bodyAgeRating`. `ScaleData` returns `null` until composition exists. Skeletal muscle rate has no rating or ranges below age 18. Lean mass, skeletal muscle mass, BMR and standard references have no rating. These are SDK reference thresholds.
+
+For weight-only estimates, `scale.toBMI(height, scale.weight)`, `scale.toBodyFat(height, age, gender)` and `scale.healthStatus(height)` use a separate two-decimal BMI calculation. Use the profile's `sex.name` for `gender`. Do not substitute these estimates or the legacy fixed thresholds in `ScaleRatings` for impedance-based results.
 
 ---
 
@@ -340,26 +390,96 @@ data class RopeData(
 
 ### 2.6 Heart Rate Monitor
 
-#### Operations & UI Calls
+Use `vm.heartRateMonitorData` for the current belt. Call the control methods on the main thread with BLE permissions granted. BLE queries update the model asynchronously. Wait for each reply before sending the next configuration command.
+
+#### Pair, connect and record
+
+- For a known address use `vm.connectHeartRateMonitor(mac)`. After successful data subscription the SDK remembers the MAC for `vm.connectPairedHeartRateBelt()`. Standard heart-rate notifications can work without the private command channel.
+- For nearby pairing call `vm.startPairing(SportKitDevice.heartRateBelt)`. The first matching `CL831-` name must have a numeric suffix in 100000–999999 after stripping leading zeros and non-digits. The default `minRssi` is −60 dBm. Pairing saves the address and name. Start the connection separately.
+- `vm.pairingDevice` identifies the active pairing scan. `vm.stopPairing()` cancels it. Only one SportKit pairing scan runs at a time. Stop the current belt connection or scale measurement before pairing another device of that type. Cancel pairing when leaving the screen.
+- `vm.connectPairedHeartRateBelt()` returns whether a connection attempt started. Observe `isConnecting`, `isConnected`, `commandsReady` and `error` for its outcome. A private command requires a writable characteristic with no-response support and successful subscription to the private notifications.
+- Use `vm.disconnectHeartRateMonitor(mac)` to disconnect and `vm.clearPairedHeartRateBelt()` to forget the belt. `vm.pairedHeartRateBeltAddress` is nullable.
+
 ```kotlin
-// Scan, Connect & Disconnect
-Button(onClick = { scanDeviceQr() }) { Text("Scan QR Code") }
+val hr = vm.heartRateMonitorData
 Button(onClick = { vm.connectHeartRateMonitor(mac) }) { Text("Connect") }
-Button(onClick = { vm.disconnectHeartRateMonitor(mac) }) { Text("Disconnect") }
-
-// Data Readout
-Text("Connection State: ${vm.heartRateMonitorData.isConnected}")
-Text("Heart Rate: ${vm.heartRateMonitorData.heartRate} bpm")
-Text("Battery: ${vm.heartRateMonitorData.batteryPercent}%")
-Text("Last Updated: ${vm.heartRateMonitorData.lastUpdatedTime}")
+Button(onClick = { vm.connectPairedHeartRateBelt() }) { Text("Reconnect") }
+Button(onClick = { hr.macAddress?.let(vm::disconnectHeartRateMonitor) }) { Text("Disconnect") }
+Button(enabled = hr.commandsReady, onClick = { vm.syncDeviceTime(java.util.Date()) }) {
+    Text("Sync UTC time")
+}
+Text("Heart rate: ${hr.heartrate ?: "—"} bpm")
+Text("Battery: ${hr.batteryPercentage ?: "—"}%")
+Text("Steps: ${hr.liveStepCount ?: "—"} · ${hr.liveDistance ?: "—"} km · ${hr.liveCalories ?: "—"} kcal")
+hr.error?.let { Text(it) }
 ```
 
-#### Data Model
+Sync the clock when the command channel is ready, before collecting timestamped records. The SDK does not write settings automatically. If a command fails, check `hr.error` and `hr.commandsReady`. A full queue leaves the connection intact. An immediate GATT write failure closes the link and retains the write error.
+
+| Field | Meaning |
+| --- | --- |
+| `peripheralName`, `macAddress`, `modelNumber`, `softwareRevision` | Device identity and available firmware information |
+| `heartrate`, `batteryPercentage` | Nullable BPM and battery percentage. Legacy `heartRate` and `batteryPercent` default to zero. Use `hasHeartRate` and `hasBattery` to distinguish missing values. |
+| `liveStepCount`, `liveDistance`, `liveCalories` | Steps, km (raw ÷ 100) and kcal (raw ÷ 10) from live activity notifications |
+| `lastUpdatedTime` | Local display time. Device and history timestamps use UTC seconds. |
+
+`vm.startHeartRateRecording()` clears the previous recording on a connected belt and samples the latest available BPM once per second. `vm.stopHeartRateRecording()` or disconnection ends sampling. Observe `isMeasuring`, `isMeasurementCompleted` and `heartrateArray`. Each `HeartRateBeltArrayModel` has a `date` and `heartrate`.
+
+`recordedSeconds()` counts collected samples. `minHeartRate()`, `maxHeartRate()` and `averageHeartRate()` return `null` for an empty recording. The average is rounded to two decimals after division. `totalHeartrate()` now returns a 64-bit `Long`. Recompile consumers and change explicitly typed `Int` totals to `Long` to retain the full range.
+
+#### Clock and settings
+
+| Control methods on `vm` | Reply fields on `hr` |
+| --- | --- |
+| `syncDeviceTime(java.util.Date())`, `requestDeviceTime()` | `deviceTimestamp` is a decimal UTC Unix seconds string. Reading the time can also return the alert type. |
+| `setHeartRateBeltUserInfo(info)`, `requestHeartRateBeltUserInfo()` | `userInfoSetConfirmed` for a write, `userInfo` for an explicit read |
+| `setHeartRateBeltAlertType(type)`, `requestHeartRateBeltAlertType()` | `alertType` is `HeartRateBeltAlertType.ageBased` (1), `customRange` (0), or `null` for unknown values. `alertTypeRawValue` retains the byte. The read also updates `deviceTimestamp`. |
+| `setOffWristShutdownTime(minutes)`, `requestOffWristShutdownTime()` | `offWristShutdownMinutes` (0–255) and `offWristShutdownWasSet` indicating a write response |
+| `setHeartRateGoal(goal, max, min)`, `requestHeartRateGoal()` | `goalHeartRate`, `maxAlertHeartRate`, `minAlertHeartRate` in BPM. The SDK clamps each argument to 0–255. Validate the order in the calling app. |
+| `resetHeartRateBelt()` | Destructive reset (`0xF3`). Ask the user to confirm first. The protocol has no completion acknowledgement. |
+
 ```kotlin
-data class HeartRateMonitorData(
-    val isConnected: Boolean = false,
-    val lastUpdatedTime: String = "",
-    val heartRate: Int = 0,         // Heart rate (bpm)
-    val batteryPercent: Int = 0     // Battery level percentage (%)
-)
+val info = HeartRateBeltUserInfo(age = 26, sex = 0, weightKilograms = 108, heightCentimeters = 175)
+Button(enabled = hr.commandsReady, onClick = { vm.setHeartRateBeltUserInfo(info) }) {
+    Text("Write profile")
+}
+Button(enabled = hr.commandsReady, onClick = { vm.requestHeartRateBeltUserInfo() }) {
+    Text("Read profile")
+}
+Text("Write confirmation: ${if (hr.userInfoSetConfirmed == true) "received" else "unconfirmed"}")
+Button(enabled = hr.commandsReady, onClick = { vm.setHeartRateGoal(goal = 120, max = 140, min = 100) }) {
+    Text("Set heart-rate goal")
+}
 ```
+
+Age, weight in kg and height in cm must fit one byte (0–255). Sex is 0 for female or 1 for male. The protocol sends zeros in the phone-number field, which may overwrite an existing number. `setHeartRateBeltUserInfo` returns `false` for invalid inputs or an unavailable command channel. A `true` result means the command was scheduled. The SDK resets `userInfoSetConfirmed` to `null` and sets it to `true` upon receiving `0x04`. Read the profile explicitly to update `userInfo`.
+
+#### Offline history
+
+**Request heart-rate time slices only after the workout.** Each `requestHeartRateHistoryTimestamps()` call splits the current section on the belt and may lose several seconds of data. Avoid polling it during recording.
+
+| Query on `vm` | Result on `hr` |
+| --- | --- |
+| `requestSevenDayActivityHistory()` | `sevenDayActivityHistory` contains the latest record per UTC timestamp in descending order. Each has `timestamp`, `stepCount`, `caloriesRaw` and `calories` in kcal. Watch `isReadingSevenDayHistory` and `error`. Duplicate requests are ignored while reading. Timeout is 15 seconds. |
+| `getFiveMinuteStepHistory()` | `fiveMinuteStepHistory` contains `timestamp` and `stepCount` as unsigned four-byte values represented by `Long`. |
+| `requestButtonPressHistoryTimestamps()` | `buttonPressHistoryTimestamps` contains decimal UTC Unix seconds strings. |
+| `requestHeartRateHistoryTimestamps()` | `heartRateHistoryTimestamps` contains distinct decimal UTC Unix seconds strings. |
+| `requestHeartRateHistory(timestamp)` | Pass one of those decimal strings. `heartRateHistoryByTimestamp` pairs each `HH:mm:ss` UTC key with its BPM string in packet order. Keys omit the date. Preserve insertion order across midnight. |
+
+```kotlin
+Button(enabled = hr.commandsReady && !hr.isReadingSevenDayHistory,
+    onClick = { vm.requestSevenDayActivityHistory() }) { Text("Read seven days") }
+hr.sevenDayActivityHistory?.forEach { day ->
+    Text("${day.timestamp}: ${day.stepCount} steps · ${day.calories} kcal")
+}
+Button(enabled = hr.commandsReady && !hr.isMeasuring,
+    onClick = { vm.requestHeartRateHistoryTimestamps() }) { Text("Read time slices") }
+hr.heartRateHistoryTimestamps?.forEach { seconds ->
+    Button(enabled = hr.commandsReady, onClick = { vm.requestHeartRateHistory(seconds) }) {
+        Text(seconds)
+    }
+}
+hr.heartRateHistoryByTimestamp?.forEach { (utc, bpm) -> Text("$utc UTC · $bpm BPM") }
+```
+
+A `null` history means no successful reply has arrived. An empty collection means the device returned no records. The lower-level `HeartrateProfile.makeReadHeartRateHistoryCommand` accepts eight hexadecimal digits. The public `BleViewModel` method performs that conversion for you.
