@@ -293,13 +293,15 @@ Scale results and kilogram callbacks are rounded to two decimal places. The SDK 
 
 #### Reading and status
 
+The HRM demo shows weight in kg, impedance in Ω and the device unit (`scale.unit`) in the measurement details.
+
 | Source | Meaning |
 | --- | --- |
 | `vm.pairedScaleAddress`, `scale.peripheralName`, `scale.macAddress` | Persisted MAC and available device name |
 | `vm.isScaleMeasurementScanning`, `vm.isScaleConnected` | Active scan and receipt of a valid advertisement from the paired scale during that scan. Both become false on stop. |
 | `scale.weight`, `isStable` / `isFinalResult` | Reading in kg and stability. Legacy defaults are `0.0` and `false`. Use `weightDetails != null` to distinguish a reading from the initial state. |
 | `isMeasuring`, `isMeasurementCompleted` | Weight is changing or has locked. A completed weight can still be waiting for impedance. |
-| `weightDetails`, `lockedWeight` | Latest accepted and locked `ScaleWeight`. Includes `grams`, `kilograms`, `stable`, `kgDivision`, `lbDivision`, `eightElectrodes`, `supportsHeartRate`, `supportsBalance` and `supportsCenterOfGravity`. |
+| `weightDetails`, `lockedWeight` | Latest accepted and locked `ScaleWeight`. Includes `grams`, `kilograms`, `stable`, `kgDivision`, `lbDivision` and `eightElectrodes`. |
 | `unit`, `impedance`, `lastUpdatedTime` | Display unit (`kg`, `lb`, `st`, `jin`), impedance in Ω and the local display time of the last accepted frame. The SDK always calculates in kg. |
 
 For raw frame access, set `vm.scaleServiceDelegate`. `scaleFrameCallback` runs before the legacy `scaleWeightCallback` on a weight frame. `ScaleDataProcessor.parse` accepts the 12-byte payload or the complete manufacturer frame starting with `AC A0`. Android's `ScanRecord.getManufacturerSpecificData(0xA0AC)` strips the company ID.
