@@ -270,7 +270,7 @@ A scale sends BLE advertisements. Use the scan APIs below. The SDK does not open
 - **Known MAC** — Use `vm.pairScale(mac)` to save a scale, then `vm.startScaleMeasurement()`. The shortcut `vm.scanScale(mac)` performs both steps. The MAC must be on the same allowlist used to parse advertisements. An invalid address leaves the existing pairing intact.
 - **Nearby pairing** — `vm.startPairing(SportKitDevice.scale)` selects the first named scale with a valid, allowlisted frame and RSSI of at least −60 dBm by default. Pass `minRssi` to change that threshold. Observe `vm.pairingDevice` and `vm.pairedScaleAddress`, or call `vm.stopPairing()` to cancel. Pairing and measurement are separate scans. With several scales nearby, prefer a known MAC.
 - **Measure** — Start the scan, then step on the scale. `startScaleMeasurement()` returns `true` when scanning starts or is already active, and `false` if pairing, permissions or Bluetooth are unavailable. A new scan clears the preceding reading. Repeating the call during a scan preserves its progress.
-- **Finish** — The first stable reading of at least 0.5 kg locks the weight. The SDK waits up to 10 seconds for positive impedance. Repeated weight frames do not extend this deadline. Valid impedance, stepping off (less than 0.5 kg), or timeout stops the scan and retains the locked result. `vm.stopScaleMeasurement()` and the legacy `vm.stopScanScale()` stop manually. `vm.clearPairedScale()` also clears the saved device and reading.
+- **Finish** — The first stable reading of at least 0.5 kg locks the weight. The scan stops when the remaining measurement data arrives, the user steps off (less than 0.5 kg), or 10 seconds elapse. Repeated weight frames do not extend this deadline. The locked weight remains available. `vm.stopScaleMeasurement()` and the legacy `vm.stopScanScale()` stop manually. `vm.clearPairedScale()` also clears the saved pairing and reading.
 
 ```kotlin
 // Each button represents a separate user action. Handle false by checking permissions,
@@ -278,7 +278,7 @@ A scale sends BLE advertisements. Use the scan APIs below. The SDK does not open
 Button(onClick = { vm.scaleProfile = ScaleProfile(175, 25, ScaleSex.male, athlete = false) }) {
     Text("Set profile")
 }
-Button(onClick = { vm.pairScale(mac) }) { Text("Save scale MAC") }
+Button(onClick = { vm.pairScale(mac) }) { Text("Pair scale") }
 Button(onClick = { vm.startScaleMeasurement() }) { Text("Start measurement") }
 Button(onClick = { vm.stopScaleMeasurement() }) { Text("Stop scan") }
 
@@ -293,16 +293,15 @@ Scale results and kilogram callbacks are rounded to two decimal places. The SDK 
 
 #### Reading and status
 
-The HRM demo shows weight in kg, impedance in Ω and the device unit (`scale.unit`) in the measurement details.
+Show the current and locked weights in kg, the selected unit, and the measurement status.
 
 | Source | Meaning |
 | --- | --- |
-| `vm.pairedScaleAddress`, `scale.peripheralName`, `scale.macAddress` | Persisted MAC and available device name |
 | `vm.isScaleMeasurementScanning`, `vm.isScaleConnected` | Active scan and receipt of a valid advertisement from the paired scale during that scan. Both become false on stop. |
 | `scale.weight`, `isStable` / `isFinalResult` | Reading in kg and stability. Legacy defaults are `0.0` and `false`. Use `weightDetails != null` to distinguish a reading from the initial state. |
-| `isMeasuring`, `isMeasurementCompleted` | Weight is changing or has locked. A completed weight can still be waiting for impedance. |
-| `weightDetails`, `lockedWeight` | Latest accepted and locked `ScaleWeight`. Includes `grams`, `kilograms`, `stable`, `kgDivision`, `lbDivision` and `eightElectrodes`. |
-| `unit`, `impedance`, `lastUpdatedTime` | Display unit (`kg`, `lb`, `st`, `jin`), impedance in Ω and the local display time of the last accepted frame. The SDK always calculates in kg. |
+| `isMeasuring`, `isMeasurementCompleted` | Weight is changing or has locked. Body composition may still be pending after the weight locks. |
+| `weightDetails`, `lockedWeight` | Latest accepted and locked `ScaleWeight`. Includes `grams`, `kilograms`, and `stable`. |
+| `unit`, `lastUpdatedTime` | Display unit (`kg`, `lb`, `st`, `jin`) and the local display time of the last accepted frame. The SDK always calculates in kg. |
 
 For raw frame access, set `vm.scaleServiceDelegate`. `scaleFrameCallback` runs before the legacy `scaleWeightCallback` on a weight frame. `ScaleDataProcessor.parse` accepts the 12-byte payload or the complete manufacturer frame starting with `AC A0`. Android's `ScanRecord.getManufacturerSpecificData(0xA0AC)` strips the company ID.
 
@@ -310,7 +309,7 @@ For raw frame access, set `vm.scaleServiceDelegate`. `scaleFrameCallback` runs b
 
 Set `vm.scaleProfile = ScaleProfile(height = 175, age = 25, sex = ScaleSex.male)`. Height is in cm (1–250), age in years (1–120), and sex is `male` or `female`. `athlete` defaults to `false`. Optional `bfaType = 1000` selects alternate subcutaneous-fat rating thresholds. Changing the profile immediately recalculates the existing reading. Assigning `null` clears its composition and ratings.
 
-`scale.composition` requires a valid profile, weight (greater than zero and at most 262.143 kg) and impedance (1–65535 Ω). For a final reading use the locked weight. Missing or invalid inputs leave composition unavailable. The standalone `ScaleDataProcessor.calculate(weight, impedance, profile)` returns the same nullable `BodyComposition`.
+`scale.composition` is available when the SDK has a valid profile, a weight above zero and up to 262.143 kg, and all required measurement data. Use the locked weight for the final reading. If composition is `null`, show the weight and wait for the remaining data.
 
 | Unit | Fields on `BodyComposition` |
 | --- | --- |
@@ -337,7 +336,7 @@ scale.ratingDetail(ScaleMetric.boneMass)?.let { detail ->
 
 Both models expose `weightRating`, `bmiRating`, `bodyFatRating`, `fatMassRating`, `subcutaneousFatRating`, `muscleRating`, `muscleMassRating`, `skeletalMuscleRating`, `boneRating`, `proteinRating`, `proteinMassRating`, `waterRating`, `waterMassRating`, `visceralFatRating` and `bodyAgeRating`. `ScaleData` returns `null` until composition exists. Skeletal muscle rate has no rating or ranges below age 18. Lean mass, skeletal muscle mass, BMR and standard references have no rating. These are SDK reference thresholds.
 
-For weight-only estimates, `scale.toBMI(height, scale.weight)`, `scale.toBodyFat(height, age, gender)` and `scale.healthStatus(height)` use a separate two-decimal BMI calculation. Use the profile's `sex.name` for `gender`. Do not substitute these estimates or the legacy fixed thresholds in `ScaleRatings` for impedance-based results.
+`scale.toBMI(height, scale.weight)` and `scale.healthStatus(height)` use the same BMI calculation and rating thresholds as `BodyComposition`. For body fat, prefer `scale.composition?.bodyFat` so the UI can distinguish a missing result from a measured value. The compatibility method `scale.toBodyFat(height, age, gender)` returns `0.0` when it cannot calculate a result. Pass the profile’s `sex.name` as `gender`.
 
 ---
 
